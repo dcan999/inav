@@ -68,8 +68,17 @@ bool pitotIsCalibrationComplete(void);
 void pitotStartCalibration(void);
 void pitotUpdate(void);
 float getAirspeedEstimate(void);
+float getRealPitotAirspeedCmS(void);
 bool pitotIsHealthy(void);
 bool pitotValidForAirspeed(void);
+bool pitotValidForRealAirspeed(void);
+
+// Airspeed Cruise Assist helper.
+// Test build: real pitot is accepted, and VIRTUAL pitot is accepted at all times
+// when pitot.airSpeed is nonzero.
+bool pitotValidForAirspeedCruiseAssist(void);
+float getAirspeedCruiseAssistCmS(void);
+
 bool pitotHasFailed(void);
 
 #endif

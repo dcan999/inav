@@ -473,6 +473,17 @@ typedef struct navConfig_s {
         uint8_t  max_climb_angle;            // Fixed wing max banking angle (deg)
         uint8_t  max_dive_angle;             // Fixed wing max banking angle (deg)
         uint16_t cruise_speed;               // Speed at cruise throttle (cm/s), used for time/distance left before RTH
+        bool     airspeed_cruise_assist;             // Deprecated compatibility setting; AUX mode enables NAV Airspeed AutoThrottle
+        uint16_t airspeed_cruise_speed;              // Initial selected NAV Airspeed AutoThrottle target [cm/s]
+        uint16_t airspeed_min_speed;                 // Minimum real-pitot airspeed guard [cm/s]
+        uint8_t  airspeed_cruise_response;           // Airspeed cruise assist response preset: 0=smooth, 1=normal, 2=aggressive, 3=custom
+        uint16_t airspeed_cruise_authority;          // Max +/- throttle correction from airspeed cruise assist [us]
+        uint16_t airspeed_cruise_p_gain;             // Custom airspeed cruise P gain, scaled x1000
+        uint16_t airspeed_cruise_i_gain;             // Custom airspeed cruise I gain, scaled x1000
+        uint16_t airspeed_cruise_d_gain;             // Custom airspeed cruise D/airspeed-rate damping gain, scaled x1000
+        uint16_t airspeed_cruise_ff_gain;            // Custom airspeed cruise feed-forward/closure gain, scaled x1000
+        uint16_t airspeed_cruise_slew_rate;          // Custom airspeed cruise throttle slew limit [us/s]
+        uint16_t airspeed_cruise_decay_rate;         // Custom stale correction bleed rate [%/s]
         uint8_t  control_smoothness;         // The amount of smoothing to apply to controls for navigation
         uint16_t pitch_to_throttle_smooth;   // How smoothly the autopilot makes pitch to throttle correction inside a deadband defined by pitch_to_throttle_thresh.
         uint8_t  pitch_to_throttle_thresh;   // Threshold from average pitch where momentary pitch_to_throttle correction kicks in. [decidegrees]
@@ -776,6 +787,10 @@ emergLandState_e getStateOfForcedEmergLanding(void);
 bool navigationInAutomaticThrottleMode(void);
 bool navigationIsControllingThrottle(void);
 bool isFixedWingAutoThrottleManuallyIncreased(void);
+bool navigationIsSpeedAutoThrottleActive(void);
+uint16_t navigationGetSpeedAutoThrottleTarget(void);
+bool navigationSpeedAutoThrottleUsesGroundspeed(void);
+int8_t navigationGetSpeedAutoThrottleAdjustDirection(void);
 bool navigationIsFlyingAutonomousMode(void);
 bool navigationIsExecutingAnEmergencyLanding(void);
 bool navigationIsControllingAltitude(void);

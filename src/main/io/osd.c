@@ -225,7 +225,7 @@ static bool osdDisplayHasCanvas;
 #define AH_MAX_PITCH_DEFAULT 20 // Specify default maximum AHI pitch value displayed (degrees)
 
 PG_REGISTER_WITH_RESET_TEMPLATE(osdConfig_t, osdConfig, PG_OSD_CONFIG, 15);
-PG_REGISTER_WITH_RESET_FN(osdLayoutsConfig_t, osdLayoutsConfig, PG_OSD_LAYOUTS_CONFIG, 3);
+PG_REGISTER_WITH_RESET_FN(osdLayoutsConfig_t, osdLayoutsConfig, PG_OSD_LAYOUTS_CONFIG, 4);
 
 void osdStartedSaveProcess(void) {
     savingSettings = true;
@@ -413,10 +413,10 @@ int osdFormatVelocityStr(char* buff, int32_t vel, osd_SpeedTypes_e speedType, bo
             if (_max) {
                 switch (speedType) {
                     case OSD_SPEED_TYPE_GROUND:
-                        strLen = tfp_sprintf(buff, "%c%3d%c", SYM_MAX, (int)osdConvertVelocityToUnit(vel), SYM_MPH);
+                        strLen = tfp_sprintf(buff, "%c%3d%c%c", SYM_MAX, (int)osdConvertVelocityToUnit(vel), SYM_MPH, SYM_GND_SPD);
                         break;
                     case OSD_SPEED_TYPE_AIR:
-                        strLen = tfp_sprintf(buff, "%c%c%3d%c", SYM_MAX, SYM_AIR, (int)osdConvertVelocityToUnit(vel), SYM_MPH);
+                        strLen = tfp_sprintf(buff, "%c%3d%c%c", SYM_MAX, (int)osdConvertVelocityToUnit(vel), SYM_MPH, SYM_AIR);
                         break;
                     case OSD_SPEED_TYPE_3D:
                         strLen = tfp_sprintf(buff, "%c%3d%c", SYM_MAX, (int)osdConvertVelocityToUnit(vel), SYM_3D_MPH);
@@ -427,10 +427,10 @@ int osdFormatVelocityStr(char* buff, int32_t vel, osd_SpeedTypes_e speedType, bo
             } else {
                 switch (speedType){
                     case OSD_SPEED_TYPE_GROUND:
-                        strLen = tfp_sprintf(buff, "%3d%c", (int)osdConvertVelocityToUnit(vel), SYM_MPH);
+                        strLen = tfp_sprintf(buff, "%3d%c%c", (int)osdConvertVelocityToUnit(vel), SYM_MPH, SYM_GND_SPD);
                         break;
                     case OSD_SPEED_TYPE_AIR:
-                        strLen = tfp_sprintf(buff, "%c%3d%c", SYM_AIR, (int)osdConvertVelocityToUnit(vel), SYM_MPH);
+                        strLen = tfp_sprintf(buff, "%3d%c%c", (int)osdConvertVelocityToUnit(vel), SYM_MPH, SYM_AIR);
                         break;
                     case OSD_SPEED_TYPE_3D:
                         strLen = tfp_sprintf(buff, "%3d%c", (int)osdConvertVelocityToUnit(vel), SYM_3D_MPH);
@@ -445,10 +445,10 @@ int osdFormatVelocityStr(char* buff, int32_t vel, osd_SpeedTypes_e speedType, bo
             if (_max) {
                 switch (speedType) {
                     case OSD_SPEED_TYPE_GROUND:
-                        strLen = tfp_sprintf(buff, "%c%3d%c", SYM_MAX, (int)osdConvertVelocityToUnit(vel), SYM_KMH);
+                        strLen = tfp_sprintf(buff, "%c%3d%c%c", SYM_MAX, (int)osdConvertVelocityToUnit(vel), SYM_KMH, SYM_GND_SPD);
                         break;
                     case OSD_SPEED_TYPE_AIR:
-                        strLen = tfp_sprintf(buff, "%c%c%3d%c", SYM_MAX, SYM_AIR, (int)osdConvertVelocityToUnit(vel), SYM_KMH);
+                        strLen = tfp_sprintf(buff, "%c%3d%c%c", SYM_MAX, (int)osdConvertVelocityToUnit(vel), SYM_KMH, SYM_AIR);
                         break;
                     case OSD_SPEED_TYPE_3D:
                         strLen = tfp_sprintf(buff, "%c%3d%c", SYM_MAX, (int)osdConvertVelocityToUnit(vel), SYM_3D_KMH);
@@ -459,10 +459,10 @@ int osdFormatVelocityStr(char* buff, int32_t vel, osd_SpeedTypes_e speedType, bo
             } else {
                 switch (speedType) {
                     case OSD_SPEED_TYPE_GROUND:
-                        strLen = tfp_sprintf(buff, "%3d%c", (int)osdConvertVelocityToUnit(vel), SYM_KMH);
+                        strLen = tfp_sprintf(buff, "%3d%c%c", (int)osdConvertVelocityToUnit(vel), SYM_KMH, SYM_GND_SPD);
                         break;
                     case OSD_SPEED_TYPE_AIR:
-                        strLen = tfp_sprintf(buff, "%c%3d%c", SYM_AIR, (int)osdConvertVelocityToUnit(vel), SYM_KMH);
+                        strLen = tfp_sprintf(buff, "%3d%c%c", (int)osdConvertVelocityToUnit(vel), SYM_KMH, SYM_AIR);
                         break;
                     case OSD_SPEED_TYPE_3D:
                         strLen = tfp_sprintf(buff, "%3d%c", (int)osdConvertVelocityToUnit(vel), SYM_3D_KMH);
@@ -477,10 +477,10 @@ int osdFormatVelocityStr(char* buff, int32_t vel, osd_SpeedTypes_e speedType, bo
             if (_max) {
                 switch (speedType) {
                     case OSD_SPEED_TYPE_GROUND:
-                        strLen = tfp_sprintf(buff, "%c%3d%c", SYM_MAX, (int)osdConvertVelocityToUnit(vel), SYM_KT);
+                        strLen = tfp_sprintf(buff, "%c%3d%c%c", SYM_MAX, (int)osdConvertVelocityToUnit(vel), SYM_KT, SYM_GND_SPD);
                         break;
                     case OSD_SPEED_TYPE_AIR:
-                        strLen = tfp_sprintf(buff, "%c%c%3d%c", SYM_MAX, SYM_AIR, (int)osdConvertVelocityToUnit(vel), SYM_KT);
+                        strLen = tfp_sprintf(buff, "%c%3d%c%c", SYM_MAX, (int)osdConvertVelocityToUnit(vel), SYM_KT, SYM_AIR);
                         break;
                     case OSD_SPEED_TYPE_3D:
                         strLen = tfp_sprintf(buff, "%c%3d%c", SYM_MAX, (int)osdConvertVelocityToUnit(vel), SYM_3D_KT);
@@ -491,10 +491,10 @@ int osdFormatVelocityStr(char* buff, int32_t vel, osd_SpeedTypes_e speedType, bo
             } else {
                 switch (speedType) {
                     case OSD_SPEED_TYPE_GROUND:
-                        strLen = tfp_sprintf(buff, "%3d%c", (int)osdConvertVelocityToUnit(vel), SYM_KT);
+                        strLen = tfp_sprintf(buff, "%3d%c%c", (int)osdConvertVelocityToUnit(vel), SYM_KT, SYM_GND_SPD);
                         break;
                     case OSD_SPEED_TYPE_AIR:
-                        strLen = tfp_sprintf(buff, "%c%3d%c", SYM_AIR, (int)osdConvertVelocityToUnit(vel), SYM_KT);
+                        strLen = tfp_sprintf(buff, "%3d%c%c", (int)osdConvertVelocityToUnit(vel), SYM_KT, SYM_AIR);
                         break;
                     case OSD_SPEED_TYPE_3D:
                         strLen = tfp_sprintf(buff, "%3d%c", (int)osdConvertVelocityToUnit(vel), SYM_3D_KT);
@@ -1956,12 +1956,17 @@ static bool osdDrawSingleElement(uint8_t item)
                 buff[mah_digits + 1] = '\0';
                 unitsDrawn = true;
             }
-        } else // batteryMetersConfig()->capacityUnit == BAT_CAPACITY_UNIT_MWH
+        } else { // batteryMetersConfig()->capacity_unit == BAT_CAPACITY_UNIT_MWH
+            // Keep the existing 5-character field layout.
+            // The original code wrote the Wh value at buff + 1 but left buff[0] as '\0',
+            // which made valid Wh remaining render as a blank string on the live OSD.
+            buff[0] = ' ';
             osdFormatCentiNumber(buff + 1, getBatteryRemainingCapacity() / 10, 0, 2, 0, 3, false);
+        }
 
         if (!unitsDrawn) {
-        buff[4] = batteryMetersConfig()->capacity_unit == BAT_CAPACITY_UNIT_MAH ? SYM_MAH : SYM_WH;
-        buff[5] = '\0';
+            buff[4] = batteryMetersConfig()->capacity_unit == BAT_CAPACITY_UNIT_MAH ? SYM_MAH : SYM_WH;
+            buff[5] = '\0';
         }
 
         if (batteryUsesCapacityThresholds()) {
@@ -2013,6 +2018,25 @@ static bool osdDrawSingleElement(uint8_t item)
     case OSD_NAV_MIN_GROUND_SPEED:
         osdFormatVelocityStr(buff, getMinGroundSpeed(navConfig()->general.min_ground_speed) * 100, OSD_SPEED_TYPE_MIN_GROUND, false);
         break;
+
+    case OSD_NAV_SPEED_AUTOTHROTTLE:
+        if (navigationIsSpeedAutoThrottleActive()) {
+            const uint16_t targetSpeed = navigationGetSpeedAutoThrottleTarget();
+            const bool usesGroundSpeed = navigationSpeedAutoThrottleUsesGroundspeed();
+
+            buff[0] = SYM_SET_SPD;
+            osdFormatVelocityStr(buff + 1, targetSpeed, usesGroundSpeed ? OSD_SPEED_TYPE_GROUND : OSD_SPEED_TYPE_AIR, false);
+
+            // Blink while the throttle stick is actively changing the selected speed target.
+            if (navigationGetSpeedAutoThrottleAdjustDirection() != 0) {
+                TEXT_ATTRIBUTES_ADD_BLINK(elemAttr);
+            }
+        } else {
+            // Keep the field visible in the layout but blank it when AutoThrottle is inactive.
+            strcpy(buff, "           ");
+        }
+        break;
+
 
     case OSD_GPS_MAX_SPEED:
         osdFormatVelocityStr(buff, stats.max_speed, OSD_SPEED_TYPE_GROUND, true);
@@ -3667,7 +3691,6 @@ static bool osdDrawSingleElement(uint8_t item)
             }
             break;
         }
-
     case OSD_GFORCE:
         {
             buff[0] = SYM_GFORCE;
@@ -4421,6 +4444,9 @@ void pgResetFn_osdLayoutsConfig(osdLayoutsConfig_t *osdLayoutsConfig)
     osdLayoutsConfig->item_pos[0][OSD_ATTITUDE_PITCH] = OSD_POS(1, 8);
 
     osdLayoutsConfig->item_pos[0][OSD_THROTTLE_GAUGE] = OSD_POS(23, 5);
+    // NAV Speed AutoThrottle SPEED SET is user-placeable. Leave hidden by default;
+    // it blanks itself when the mode is inactive once enabled in Configurator.
+    osdLayoutsConfig->item_pos[0][OSD_NAV_SPEED_AUTOTHROTTLE] = OSD_POS(1, 9);
     // avoid OSD_VARIO under OSD_CROSSHAIRS
     osdLayoutsConfig->item_pos[0][OSD_VARIO] = OSD_POS(23, 5);
     // OSD_VERTICAL_SPEED_INDICATOR at the right of OSD_VARIO
@@ -6656,3 +6682,4 @@ void osdEraseCustomItem(uint8_t item){
 unsigned getCurrentLayout(void){
     return(currentLayout);
 }
+

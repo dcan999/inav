@@ -119,7 +119,7 @@ STATIC_ASSERT(NAV_MAX_WAYPOINTS < 254, NAV_MAX_WAYPOINTS_exceeded_allowable_rang
 PG_REGISTER_ARRAY(navWaypoint_t, NAV_MAX_WAYPOINTS, nonVolatileWaypointList, PG_WAYPOINT_MISSION_STORAGE, 2);
 #endif
 
-PG_REGISTER_WITH_RESET_TEMPLATE(navConfig_t, navConfig, PG_NAV_CONFIG, 7);
+PG_REGISTER_WITH_RESET_TEMPLATE(navConfig_t, navConfig, PG_NAV_CONFIG, 8);
 
 PG_RESET_TEMPLATE(navConfig_t, navConfig,
     .general = {
@@ -211,6 +211,11 @@ PG_RESET_TEMPLATE(navConfig_t, navConfig,
         .max_climb_angle = SETTING_NAV_FW_CLIMB_ANGLE_DEFAULT,                              // degrees
         .max_dive_angle = SETTING_NAV_FW_DIVE_ANGLE_DEFAULT,                                // degrees
         .cruise_speed = SETTING_NAV_FW_CRUISE_SPEED_DEFAULT,                                // cm/s
+        .airspeed_cruise_assist = SETTING_NAV_FW_AIRSPEED_CRUISE_ASSIST_DEFAULT,            // OFF
+        .airspeed_cruise_speed = SETTING_NAV_FW_AIRSPEED_CRUISE_SPEED_DEFAULT,              // cm/s
+        .airspeed_min_speed = SETTING_NAV_FW_AIRSPEED_MIN_SPEED_DEFAULT,                    // cm/s
+        .airspeed_cruise_response = SETTING_NAV_FW_AIRSPEED_CRUISE_RESPONSE_DEFAULT,        // 0=smooth, 1=normal, 2=aggressive
+        .airspeed_cruise_authority = SETTING_NAV_FW_AIRSPEED_CRUISE_AUTHORITY_DEFAULT,      // us
         .control_smoothness = SETTING_NAV_FW_CONTROL_SMOOTHNESS_DEFAULT,
         .pitch_to_throttle_smooth = SETTING_NAV_FW_PITCH2THR_SMOOTHING_DEFAULT,
         .pitch_to_throttle_thresh = SETTING_NAV_FW_PITCH2THR_THRESHOLD_DEFAULT,

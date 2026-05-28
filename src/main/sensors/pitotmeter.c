@@ -433,6 +433,47 @@ bool pitotHasFailed(void)
     return pitotHardwareFailed;
 }
 
+float getRealPitotAirspeedCmS(void)
+{
+    return pitot.airSpeed;
+}
+
+bool pitotValidForRealAirspeed(void)
+{
+    return pitotIsHealthy()
+        && pitotIsCalibrationComplete()
+        && detectedSensors[SENSOR_INDEX_PITOT] != PITOT_NONE
+        && detectedSensors[SENSOR_INDEX_PITOT] != PITOT_VIRTUAL
+        && detectedSensors[SENSOR_INDEX_PITOT] != PITOT_FAKE
+        && !pitotHasFailed();
+}
+
+bool pitotValidForAirspeedCruiseAssist(void)
+{
+    // Real pitot: keep the stricter real-pitot gate.
+    if (pitotValidForRealAirspeed()) {
+        return true;
+    }
+
+    // Test build: accept VIRTUAL pitot at all times, not only in HITL.
+    // This deliberately bypasses the real-pitot calibration requirement so the
+    // bench/X-Plane controller can be tested with pitot_hardware = VIRTUAL.
+    if (detectedSensors[SENSOR_INDEX_PITOT] == PITOT_VIRTUAL) {
+        return pitot.airSpeed > 0.0f;
+    }
+
+    return false;
+}
+
+float getAirspeedCruiseAssistCmS(void)
+{
+    if (detectedSensors[SENSOR_INDEX_PITOT] == PITOT_VIRTUAL) {
+        return pitot.airSpeed;
+    }
+
+    return getRealPitotAirspeedCmS();
+}
+
 bool pitotValidForAirspeed(void)
 {
     bool ret = false;

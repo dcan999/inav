@@ -63,6 +63,32 @@
 // If we are going slower than the minimum ground speed (navConfig()->general.min_ground_speed) - boost throttle to fight against the wind
 #define NAV_FW_THROTTLE_SPEED_BOOST_GAIN        1.5f
 
+// Fixed-wing airspeed cruise assist v1: simple real-pitot proportional throttle correction
+#define NAV_FW_AIRSPEED_CRUISE_DEADBAND_CM_S            25.0f
+#define NAV_FW_AIRSPEED_CRUISE_MAX_UPDATE_INTERVAL_US   500000
+#define NAV_FW_AIRSPEED_CRUISE_RESPONSE_SMOOTH          0
+#define NAV_FW_AIRSPEED_CRUISE_RESPONSE_NORMAL          1
+#define NAV_FW_AIRSPEED_CRUISE_RESPONSE_AGGRESSIVE      2
+#define NAV_FW_AIRSPEED_CRUISE_RESPONSE_CUSTOM          3
+
+// NAV Speed AutoThrottle throttle-stick zones.
+// The normal throttle stick becomes a selected-speed adjuster while the mode is active.
+#define NAV_FW_AIRSPEED_AUTO_THR_IDLE_OVERRIDE_US       1050
+#define NAV_FW_AIRSPEED_AUTO_THR_DECREASE_MAX_US        1300
+#define NAV_FW_AIRSPEED_AUTO_THR_DEADBAND_HIGH_US       1699
+#define NAV_FW_AIRSPEED_AUTO_THR_INCREASE_MIN_US        1700
+#define NAV_FW_AIRSPEED_AUTO_THR_WOT_OVERRIDE_US        1951
+
+// Live selected-speed adjustment.  While the throttle stick is outside the
+// center deadband, only the staged SPEED SET value changes; the controller keeps
+// flying the previous active target until the stick returns to center and the
+// dwell timer expires.  Start with a predictable fixed rate of about 1 km/h/s.
+#define NAV_FW_AIRSPEED_AUTO_THR_ADJ_RATE_CM_S          28.0f   // SPEED SET changes ~1 km/h per second
+#define NAV_FW_AIRSPEED_AUTO_THR_TARGET_SLEW_CM_S       56.0f   // active PID target slews ~2 km/h per second after commit
+#define NAV_FW_AIRSPEED_AUTO_THR_CENTER_DWELL_S         2.0f    // begin slewing active target after centered
+#define NAV_FW_AIRSPEED_AUTO_THR_MIN_MARGIN_CM_S        300.0f  // idle override blocked within ~11 km/h of min airspeed
+#define NAV_FW_AIRSPEED_AUTO_THR_MAX_TARGET_CM_S        6944.0f // ~250 km/h
+
 // If this is enabled navigation won't be applied if velocity is below 3 m/s
 //#define NAV_FW_LIMIT_MIN_FLY_VELOCITY
 
@@ -74,6 +100,10 @@ static bool isAutoThrottleManuallyIncreased = false;
 static float navCrossTrackError;
 static int8_t loiterDirYaw = 1;
 bool needToCalculateCircularLoiter;
+
+#ifdef USE_PITOT
+static void resetFixedWingAirspeedHoldTarget(void);
+#endif
 
 // Calculates the cutoff frequency for smoothing out roll/pitch commands
 // control_smoothness valid range from 0 to 9
@@ -107,6 +137,9 @@ void resetFixedWingAltitudeController(void)
     posControl.rcAdjustment[PITCH] = 0;
     isPitchAdjustmentValid = false;
     throttleSpeedAdjustment = 0;
+#ifdef USE_PITOT
+    resetFixedWingAirspeedHoldTarget();
+#endif
 }
 
 bool adjustFixedWingAltitudeFromRCInput(void)
@@ -632,6 +665,577 @@ int16_t applyFixedWingMinSpeedController(timeUs_t currentTimeUs)
     return throttleSpeedAdjustment;
 }
 
+#ifdef USE_PITOT
+typedef enum {
+    FW_SPEED_AUTO_THR_MODE_NONE = 0,
+    FW_SPEED_AUTO_THR_MODE_AIRSPEED,
+    FW_SPEED_AUTO_THR_MODE_GROUNDSPEED,
+} fixedWingSpeedAutoThrottleMode_e;
+
+static bool speedAutoThrottleModeWasActive = false;
+static fixedWingSpeedAutoThrottleMode_e speedAutoThrottleLastMode = FW_SPEED_AUTO_THR_MODE_NONE;
+static bool speedAutoThrottleTargetValid = false;
+static float speedAutoThrottleTargetCmS = 0.0f;       // active target flown by PID-FF
+static float speedAutoThrottleStagedTargetCmS = 0.0f; // visible SPEED SET adjusted by throttle stick
+static bool speedAutoThrottleCommitPending = false;
+static float speedAutoThrottleCenterDwellS = 0.0f;
+static bool airspeedCruiseControllerActive = false;
+static bool airspeedAutoThrottleIdleOverrideActive = false;
+static bool airspeedAutoThrottleWotOverrideActive = false;
+static int8_t airspeedAutoThrottleAdjustDirection = 0; // -1=down, 0=hold/override, +1=up
+static int8_t airspeedAutoThrottlePreviousAdjustDirection = 0;
+
+static fixedWingSpeedAutoThrottleMode_e getFixedWingSpeedAutoThrottleMode(void)
+{
+    const bool speedAutoThrottleActive = IS_RC_MODE_ACTIVE(BOXAIRSPEEDHOLD);
+
+    if (!speedAutoThrottleActive) {
+        return FW_SPEED_AUTO_THR_MODE_NONE;
+    }
+
+    // The main mode enables NAV Speed AutoThrottle.  The GROUNDSPEED mode is only
+    // a source selector: OFF = airspeed, ON = horizontal groundspeed.
+    if (IS_RC_MODE_ACTIVE(BOXGROUNDSPEEDAUTOTHR)) {
+        return FW_SPEED_AUTO_THR_MODE_GROUNDSPEED;
+    }
+
+    return FW_SPEED_AUTO_THR_MODE_AIRSPEED;
+}
+
+static void resetFixedWingAirspeedHoldTarget(void)
+{
+    speedAutoThrottleModeWasActive = false;
+    speedAutoThrottleLastMode = FW_SPEED_AUTO_THR_MODE_NONE;
+    speedAutoThrottleTargetValid = false;
+    speedAutoThrottleTargetCmS = 0.0f;
+    speedAutoThrottleStagedTargetCmS = 0.0f;
+    speedAutoThrottleCommitPending = false;
+    speedAutoThrottleCenterDwellS = 0.0f;
+    airspeedAutoThrottleIdleOverrideActive = false;
+    airspeedAutoThrottleWotOverrideActive = false;
+    airspeedAutoThrottleAdjustDirection = 0;
+    airspeedAutoThrottlePreviousAdjustDirection = 0;
+}
+
+static float getFixedWingSpeedAutoThrottleTargetCmS(fixedWingSpeedAutoThrottleMode_e mode, float actualSpeedCmS, float actualAirspeedCmS, float dt, bool manualAdjustmentAllowed, bool *targetStartedNow)
+{
+    (void)actualSpeedCmS;
+
+    const float configuredTargetCmS = navConfig()->fw.airspeed_cruise_speed > 0
+        ? (float)navConfig()->fw.airspeed_cruise_speed
+        : speedAutoThrottleTargetCmS;
+
+    *targetStartedNow = false;
+
+    if (mode == FW_SPEED_AUTO_THR_MODE_NONE) {
+        resetFixedWingAirspeedHoldTarget();
+        return navConfig()->fw.airspeed_cruise_speed;
+    }
+
+    if (configuredTargetCmS <= 0.0f) {
+        airspeedAutoThrottleIdleOverrideActive = false;
+        airspeedAutoThrottleWotOverrideActive = false;
+        airspeedAutoThrottleAdjustDirection = 0;
+        airspeedAutoThrottlePreviousAdjustDirection = 0;
+        speedAutoThrottleCommitPending = false;
+        speedAutoThrottleCenterDwellS = 0.0f;
+        return 0.0f;
+    }
+
+    // Failsafe uses the configured Target Speed and ignores receiver throttle PWM
+    // entirely.  This prevents an RX failsafe value from adjusting the target or
+    // accidentally triggering idle/WOT override.
+    if (!manualAdjustmentAllowed) {
+        speedAutoThrottleModeWasActive = true;
+        speedAutoThrottleLastMode = mode;
+        speedAutoThrottleTargetValid = true;
+        speedAutoThrottleTargetCmS = configuredTargetCmS;
+        speedAutoThrottleStagedTargetCmS = configuredTargetCmS;
+        speedAutoThrottleCommitPending = false;
+        speedAutoThrottleCenterDwellS = 0.0f;
+        airspeedAutoThrottleIdleOverrideActive = false;
+        airspeedAutoThrottleWotOverrideActive = false;
+        airspeedAutoThrottleAdjustDirection = 0;
+        airspeedAutoThrottlePreviousAdjustDirection = 0;
+        return configuredTargetCmS;
+    }
+
+    // The mode switch is the AutoThrottle enable.  On rising edge, start both
+    // the active target and the visible SPEED SET at the configured Target Speed.
+    // Source changes airspeed <-> groundspeed preserve both values so toggling
+    // GROUNDSPEED does not surprise-throttle the airplane back to the configured
+    // default.
+    if (!speedAutoThrottleModeWasActive || !speedAutoThrottleTargetValid) {
+        speedAutoThrottleTargetCmS = configuredTargetCmS;
+        speedAutoThrottleStagedTargetCmS = configuredTargetCmS;
+        speedAutoThrottleTargetValid = true;
+        speedAutoThrottleCommitPending = false;
+        speedAutoThrottleCenterDwellS = 0.0f;
+        *targetStartedNow = true;
+    } else if (speedAutoThrottleLastMode != mode) {
+        // Preserve SPEED SET and active target, but let the controller reset stale
+        // derivative/I state because the measured speed source just changed.
+        *targetStartedNow = true;
+    }
+
+    speedAutoThrottleModeWasActive = true;
+    speedAutoThrottleLastMode = mode;
+
+    const int16_t throttleStick = constrain(rcCommand[THROTTLE], 1000, 2000);
+    const float minTargetCmS = navConfig()->fw.airspeed_min_speed > 0
+        ? (float)navConfig()->fw.airspeed_min_speed
+        : 0.0f;
+
+    // Low-stick idle override is only allowed when airspeed is valid and safely
+    // above the configured Minimum Airspeed.  Near/below minimum airspeed, the
+    // min-airspeed protection must win over any low-stick request.
+    const bool idleOverrideAllowed = (minTargetCmS <= 0.0f)
+        || (actualAirspeedCmS > (minTargetCmS + NAV_FW_AIRSPEED_AUTO_THR_MIN_MARGIN_CM_S));
+
+    airspeedAutoThrottleIdleOverrideActive = (throttleStick <= NAV_FW_AIRSPEED_AUTO_THR_IDLE_OVERRIDE_US) && idleOverrideAllowed;
+    airspeedAutoThrottleWotOverrideActive = throttleStick >= NAV_FW_AIRSPEED_AUTO_THR_WOT_OVERRIDE_US;
+    airspeedAutoThrottleAdjustDirection = 0;
+
+    if (speedAutoThrottleStagedTargetCmS <= 0.0f) {
+        speedAutoThrottleStagedTargetCmS = speedAutoThrottleTargetCmS > 0.0f ? speedAutoThrottleTargetCmS : configuredTargetCmS;
+    }
+
+    if (!airspeedAutoThrottleIdleOverrideActive && !airspeedAutoThrottleWotOverrideActive && dt > 0.0f) {
+        if (throttleStick >= NAV_FW_AIRSPEED_AUTO_THR_INCREASE_MIN_US && throttleStick < NAV_FW_AIRSPEED_AUTO_THR_WOT_OVERRIDE_US) {
+            // Adjust the visible SPEED SET only.  The active PID-FF target is
+            // committed after the stick returns to the center deadband and dwells.
+            speedAutoThrottleStagedTargetCmS += NAV_FW_AIRSPEED_AUTO_THR_ADJ_RATE_CM_S * dt;
+            speedAutoThrottleCommitPending = true;
+            speedAutoThrottleCenterDwellS = 0.0f;
+            airspeedAutoThrottleAdjustDirection = 1;
+        } else if (throttleStick > NAV_FW_AIRSPEED_AUTO_THR_IDLE_OVERRIDE_US && throttleStick <= NAV_FW_AIRSPEED_AUTO_THR_DECREASE_MAX_US) {
+            // Adjust the visible SPEED SET only.  Do not dump throttle in the
+            // normal decrease zone; only 1000-1050us is an idle override.
+            speedAutoThrottleStagedTargetCmS -= NAV_FW_AIRSPEED_AUTO_THR_ADJ_RATE_CM_S * dt;
+            speedAutoThrottleCommitPending = true;
+            speedAutoThrottleCenterDwellS = 0.0f;
+            airspeedAutoThrottleAdjustDirection = -1;
+        } else {
+            // Center/deadband.  Freeze the staged value.  Once the pilot keeps the
+            // stick centered for the dwell time, commit staged -> active target.
+            if (speedAutoThrottleCommitPending) {
+                speedAutoThrottleCenterDwellS += dt;
+
+                if (speedAutoThrottleCenterDwellS >= NAV_FW_AIRSPEED_AUTO_THR_CENTER_DWELL_S) {
+                    // Accept the staged SPEED SET, but do not jump the active PID
+                    // target.  The active target slews toward SPEED SET below, so
+                    // large speed changes are smooth instead of bang-bang.
+                    speedAutoThrottleCommitPending = false;
+                    speedAutoThrottleCenterDwellS = 0.0f;
+                }
+            } else {
+                speedAutoThrottleCenterDwellS = 0.0f;
+            }
+        }
+    } else {
+        // Explicit idle/WOT override.  Hold the selected target values while the
+        // pilot is overriding throttle directly.
+        speedAutoThrottleCenterDwellS = 0.0f;
+    }
+
+    speedAutoThrottleStagedTargetCmS = constrainf(
+        speedAutoThrottleStagedTargetCmS,
+        minTargetCmS,
+        NAV_FW_AIRSPEED_AUTO_THR_MAX_TARGET_CM_S);
+
+    speedAutoThrottleTargetCmS = constrainf(
+        speedAutoThrottleTargetCmS,
+        minTargetCmS,
+        NAV_FW_AIRSPEED_AUTO_THR_MAX_TARGET_CM_S);
+
+    // After the center dwell has completed, slew the active PID target toward
+    // the staged SPEED SET.  This prevents a 100->80 speed-bug change from
+    // instantly commanding a hard throttle cut; the controller follows a moving
+    // target instead.
+    if (!speedAutoThrottleCommitPending
+        && !airspeedAutoThrottleIdleOverrideActive
+        && !airspeedAutoThrottleWotOverrideActive
+        && dt > 0.0f) {
+        const float targetDeltaCmS = speedAutoThrottleStagedTargetCmS - speedAutoThrottleTargetCmS;
+        const float maxTargetStepCmS = NAV_FW_AIRSPEED_AUTO_THR_TARGET_SLEW_CM_S * dt;
+
+        if (fabsf(targetDeltaCmS) <= maxTargetStepCmS) {
+            if (targetDeltaCmS != 0.0f) {
+                *targetStartedNow = true;
+            }
+            speedAutoThrottleTargetCmS = speedAutoThrottleStagedTargetCmS;
+        } else {
+            speedAutoThrottleTargetCmS += (targetDeltaCmS > 0.0f) ? maxTargetStepCmS : -maxTargetStepCmS;
+        }
+    }
+
+    airspeedAutoThrottlePreviousAdjustDirection = airspeedAutoThrottleAdjustDirection;
+
+    return speedAutoThrottleTargetValid ? speedAutoThrottleTargetCmS : configuredTargetCmS;
+}
+
+static bool isFixedWingSpeedAutoThrottleAllowed(navigationFSMStateFlags_t navStateFlags, fixedWingSpeedAutoThrottleMode_e mode)
+{
+    if (mode == FW_SPEED_AUTO_THR_MODE_NONE) {
+        return false;
+    }
+
+    // Only allow when the fixed-wing altitude/throttle controller is active.
+    if (!(navStateFlags & NAV_CTL_ALT)) {
+        return false;
+    }
+
+    // Do not fight launch, landing/autoland, or loiter/poshold in this first
+    // native implementation.  RTH and failsafe are intentionally allowed below.
+    if ((navStateFlags & NAV_CTL_LAND)
+        || FLIGHT_MODE(NAV_POSHOLD_MODE)
+        || FLIGHT_MODE(NAV_LAUNCH_MODE)
+        || FLIGHT_MODE(NAV_FW_AUTOLAND)) {
+        return false;
+    }
+
+    const bool cruiseActive = IS_RC_MODE_ACTIVE(BOXNAVCRUISE);
+    const bool wpActive = IS_RC_MODE_ACTIVE(BOXNAVWP) || FLIGHT_MODE(NAV_WP_MODE);
+    const bool rthOrFailsafeActive = FLIGHT_MODE(NAV_RTH_MODE) || FLIGHT_MODE(FAILSAFE_MODE);
+
+    if (!cruiseActive && !wpActive && !rthOrFailsafeActive) {
+        return false;
+    }
+
+    // Groundspeed AutoThrottle requires a usable horizontal position/velocity
+    // estimate. If GPS is lost and INAV falls back to dead-reckoning/no speed
+    // source, this mode is disabled and stock NAV throttle behavior takes over.
+    if (mode == FW_SPEED_AUTO_THR_MODE_GROUNDSPEED && posControl.flags.estPosStatus < EST_USABLE) {
+        return false;
+    }
+
+    return true;
+}
+#endif
+
+static int16_t applyFixedWingAirspeedCruiseController(navigationFSMStateFlags_t navStateFlags, timeUs_t currentTimeUs)
+{
+#ifndef USE_PITOT
+    (void)navStateFlags;
+    (void)currentTimeUs;
+    return 0;
+#else
+    static timeUs_t previousTimeAirspeedUpdate = 0;
+    static float learnedThrottleCorrection = 0.0f;
+    static float outputThrottleCorrection = 0.0f;
+    static float previousControlSpeedCmS = 0.0f;
+    static bool previousSpeedValid = false;
+    static bool previousUsingAirspeedFloor = false;
+
+    const fixedWingSpeedAutoThrottleMode_e autoThrottleMode = getFixedWingSpeedAutoThrottleMode();
+    const bool manualAdjustmentAllowed = !FLIGHT_MODE(FAILSAFE_MODE);
+
+    if (!isFixedWingSpeedAutoThrottleAllowed(navStateFlags, autoThrottleMode)
+        || !ARMING_FLAG(ARMED)) {
+        previousTimeAirspeedUpdate = 0;
+        learnedThrottleCorrection = 0.0f;
+        outputThrottleCorrection = 0.0f;
+        previousSpeedValid = false;
+        previousUsingAirspeedFloor = false;
+        airspeedCruiseControllerActive = false;
+        resetFixedWingAirspeedHoldTarget();
+        return 0;
+    }
+
+    const bool airspeedValid = pitotValidForAirspeedCruiseAssist();
+    const bool groundspeedValid = (posControl.flags.estPosStatus >= EST_USABLE);
+
+    // NAV Speed AutoThrottle always requires a valid airspeed source so Minimum
+    // Airspeed protection can override idle/groundspeed requests. If airspeed is
+    // invalid, fall back to stock INAV NAV throttle behavior, including the
+    // existing min/cruise/max throttle and min-ground-speed helper.
+    if (!airspeedValid
+        || (autoThrottleMode == FW_SPEED_AUTO_THR_MODE_GROUNDSPEED && !groundspeedValid)) {
+        previousTimeAirspeedUpdate = 0;
+        learnedThrottleCorrection = 0.0f;
+        outputThrottleCorrection = 0.0f;
+        previousSpeedValid = false;
+        previousUsingAirspeedFloor = false;
+        airspeedCruiseControllerActive = false;
+        resetFixedWingAirspeedHoldTarget();
+        return 0;
+    }
+
+    const int16_t authority = constrain(navConfig()->fw.airspeed_cruise_authority, 0, 500);
+    if (authority <= 0) {
+        learnedThrottleCorrection = 0.0f;
+        outputThrottleCorrection = 0.0f;
+        previousSpeedValid = false;
+        previousUsingAirspeedFloor = false;
+        airspeedCruiseControllerActive = false;
+        resetFixedWingAirspeedHoldTarget();
+        return 0;
+    }
+
+    timeDeltaLarge_t deltaMicrosAirspeedUpdate = currentTimeUs - previousTimeAirspeedUpdate;
+    previousTimeAirspeedUpdate = currentTimeUs;
+
+    // Start responding immediately and survive occasional scheduler gaps.
+    if (deltaMicrosAirspeedUpdate <= 0 || deltaMicrosAirspeedUpdate > NAV_FW_AIRSPEED_CRUISE_MAX_UPDATE_INTERVAL_US) {
+        deltaMicrosAirspeedUpdate = 20000; // 20 ms
+    }
+
+    const float dt = US2S(deltaMicrosAirspeedUpdate);
+
+    const float actualAirspeedCmS = airspeedValid ? getAirspeedCruiseAssistCmS() : 0.0f;
+    float actualControlSpeedCmS = (autoThrottleMode == FW_SPEED_AUTO_THR_MODE_GROUNDSPEED)
+        ? posControl.actualState.velXY
+        : actualAirspeedCmS;
+
+    airspeedCruiseControllerActive = true;
+
+    bool targetStartedNow = false;
+    float targetSpeedCmS = getFixedWingSpeedAutoThrottleTargetCmS(autoThrottleMode, actualControlSpeedCmS, actualAirspeedCmS, dt, manualAdjustmentAllowed, &targetStartedNow);
+
+    // Minimum Airspeed protection has priority over groundspeed mode, idle
+    // override, and any user-selected SPEED SET.  If airspeed becomes invalid,
+    // this controller is disabled above and stock INAV throttle logic takes over.
+    const bool usingAirspeedFloor = airspeedValid
+        && navConfig()->fw.airspeed_min_speed > 0
+        && actualAirspeedCmS < navConfig()->fw.airspeed_min_speed;
+
+    if (usingAirspeedFloor) {
+        actualControlSpeedCmS = actualAirspeedCmS;
+        targetSpeedCmS = navConfig()->fw.airspeed_min_speed;
+        airspeedAutoThrottleIdleOverrideActive = false;
+    }
+
+    float speedRateCmS = 0.0f;
+    if (previousSpeedValid && previousUsingAirspeedFloor == usingAirspeedFloor && dt > 0.0f) {
+        speedRateCmS = (actualControlSpeedCmS - previousControlSpeedCmS) / dt;
+    }
+    previousControlSpeedCmS = actualControlSpeedCmS;
+    previousUsingAirspeedFloor = usingAirspeedFloor;
+    previousSpeedValid = true;
+
+    if (targetStartedNow) {
+        // Start a newly-enabled controller, source change, or completed live speed
+        // adjustment from a clean learned correction.  If the pilot is already
+        // commanding more than cruise throttle, seed upward so engagement is smooth.
+        // In failsafe/manual-adjust disabled, do not seed from receiver PWM.
+        const float pilotThrottleCorrection = manualAdjustmentAllowed
+            ? (float)rcCommand[THROTTLE] - (float)currentBatteryProfile->nav.fw.cruise_throttle
+            : 0.0f;
+
+        learnedThrottleCorrection = pilotThrottleCorrection > 0.0f
+            ? constrainf(pilotThrottleCorrection, 0.0f, (float)authority)
+            : 0.0f;
+        outputThrottleCorrection = learnedThrottleCorrection;
+        previousSpeedValid = false;
+    }
+
+    // In the explicit end-stick override zones, the pilot is commanding idle or WOT
+    // directly.  Freeze the speed controller so the I term does not wind up while the
+    // controller output is being bypassed.  Overrides are disabled during failsafe.
+    if (manualAdjustmentAllowed && (airspeedAutoThrottleIdleOverrideActive || airspeedAutoThrottleWotOverrideActive)) {
+        outputThrottleCorrection = 0.0f;
+        previousSpeedValid = false;
+        return 0;
+    }
+
+    float integratorGain;
+    float pAssistGain;
+    float dampingGain;
+    float ffGain;
+    float slewRateUsPerSecond;
+    float staleCorrectionDecayPerSecond;
+
+    switch (navConfig()->fw.airspeed_cruise_response) {
+    case NAV_FW_AIRSPEED_CRUISE_RESPONSE_SMOOTH:
+        integratorGain = 0.350f;       // us per cm/s per second
+        pAssistGain = 0.600f;          // immediate speed-error helper
+        dampingGain = 0.030f;          // small raw speed-rate damping
+        ffGain = 0.250f;               // closure-rate feed-forward/lead term
+        slewRateUsPerSecond = 600.0f;
+        staleCorrectionDecayPerSecond = 0.5f;
+        break;
+
+    case NAV_FW_AIRSPEED_CRUISE_RESPONSE_AGGRESSIVE:
+        integratorGain = 0.750f;
+        pAssistGain = 1.000f;
+        dampingGain = 0.070f;
+        ffGain = 0.450f;
+        slewRateUsPerSecond = 1200.0f;
+        staleCorrectionDecayPerSecond = 0.5f;
+        break;
+
+    case NAV_FW_AIRSPEED_CRUISE_RESPONSE_CUSTOM:
+        integratorGain = constrainf((float)navConfig()->fw.airspeed_cruise_i_gain / 1000.0f, 0.0f, 2.0f);
+        pAssistGain = constrainf((float)navConfig()->fw.airspeed_cruise_p_gain / 1000.0f, 0.0f, 2.0f);
+        dampingGain = constrainf((float)navConfig()->fw.airspeed_cruise_d_gain / 1000.0f, 0.0f, 1.0f);
+        ffGain = constrainf((float)navConfig()->fw.airspeed_cruise_ff_gain / 1000.0f, 0.0f, 2.0f);
+        slewRateUsPerSecond = constrainf((float)navConfig()->fw.airspeed_cruise_slew_rate, 10.0f, 2000.0f);
+        staleCorrectionDecayPerSecond = constrainf((float)navConfig()->fw.airspeed_cruise_decay_rate / 100.0f, 0.0f, 20.0f);
+        break;
+
+    case NAV_FW_AIRSPEED_CRUISE_RESPONSE_NORMAL:
+    default:
+        integratorGain = 0.550f;
+        pAssistGain = 0.800f;
+        dampingGain = 0.050f;
+        ffGain = 0.350f;
+        slewRateUsPerSecond = 900.0f;
+        staleCorrectionDecayPerSecond = 0.5f;
+        break;
+    }
+
+    const float speedErrorCmS = targetSpeedCmS - actualControlSpeedCmS;
+    float effectiveErrorCmS = 0.0f;
+
+    if (fabsf(speedErrorCmS) > NAV_FW_AIRSPEED_CRUISE_DEADBAND_CM_S) {
+        const float errorMagnitude = fabsf(speedErrorCmS) - NAV_FW_AIRSPEED_CRUISE_DEADBAND_CM_S;
+        effectiveErrorCmS = (speedErrorCmS > 0.0f) ? errorMagnitude : -errorMagnitude;
+    }
+
+    const float staleCorrectionDecay = constrainf(staleCorrectionDecayPerSecond * dt, 0.0f, 1.0f);
+    const float pAssistCorrection = effectiveErrorCmS * pAssistGain;
+    const float dampingCorrection = speedRateCmS * dampingGain;
+
+    // Feed-forward / lead term based on target closure rate. This is intended to
+    // behave closer to the IPF PID-FF speed mode reference: P reaches, I holds,
+    // D is small damping, and FF helps drive/lead target closure.
+    float ffCorrection = 0.0f;
+    if (effectiveErrorCmS != 0.0f) {
+        const float errorSign = (effectiveErrorCmS > 0.0f) ? 1.0f : -1.0f;
+        const float closingRateCmS2 = errorSign * speedRateCmS;
+        const float desiredClosingRateCmS2 = constrainf(fabsf(effectiveErrorCmS) * 0.50f, 0.0f, 500.0f);
+        const float closureRateErrorCmS2 = desiredClosingRateCmS2 - closingRateCmS2;
+        ffCorrection = errorSign * closureRateErrorCmS2 * ffGain;
+        ffCorrection = constrainf(ffCorrection, -(float)authority, (float)authority);
+    }
+
+    // Simple PID-FF structure.  Keep hidden logic limited to basic saturation
+    // protection so the exposed PID-FF values remain the primary tuning controls.
+    const float nonIntegratorCorrection = pAssistCorrection + ffCorrection - dampingCorrection;
+
+    if (staleCorrectionDecay > 0.0f) {
+        // Optional I decay is a user-visible tuning value.  Keep it conservative:
+        // bleed only when inside the deadband, or when the existing I term is
+        // fighting the current error direction.
+        const bool insideDeadband = (effectiveErrorCmS == 0.0f);
+        const bool learnedCorrectionOpposesError =
+            (effectiveErrorCmS > 0.0f && learnedThrottleCorrection < 0.0f) ||
+            (effectiveErrorCmS < 0.0f && learnedThrottleCorrection > 0.0f);
+
+        if (insideDeadband || learnedCorrectionOpposesError) {
+            learnedThrottleCorrection *= (1.0f - staleCorrectionDecay);
+        }
+    }
+
+    if (effectiveErrorCmS != 0.0f) {
+        // Basic conditional-integration anti-windup.  If the visible P/D/FF + I
+        // request is already at the authority limit and the current speed error
+        // wants to drive farther into that same limit, pause I integration.
+        const float currentRequestedCorrection = learnedThrottleCorrection + nonIntegratorCorrection;
+        const bool atHighLimitAndStillSlow = (currentRequestedCorrection >= (float)authority) && (effectiveErrorCmS > 0.0f);
+        const bool atLowLimitAndStillFast = (currentRequestedCorrection <= -(float)authority) && (effectiveErrorCmS < 0.0f);
+
+        if (!atHighLimitAndStillSlow && !atLowLimitAndStillFast) {
+            learnedThrottleCorrection += effectiveErrorCmS * integratorGain * dt;
+        }
+
+        learnedThrottleCorrection = constrainf(learnedThrottleCorrection, -(float)authority, (float)authority);
+    }
+
+    // Final PID-FF request before authority clamp and output slew limiting.
+    float desiredThrottleCorrection = learnedThrottleCorrection + nonIntegratorCorrection;
+    desiredThrottleCorrection = constrainf(desiredThrottleCorrection, -authority, authority);
+
+    const float maxStep = slewRateUsPerSecond * dt;
+    outputThrottleCorrection = constrainf(
+        desiredThrottleCorrection,
+        outputThrottleCorrection - maxStep,
+        outputThrottleCorrection + maxStep
+    );
+
+    return constrain((int16_t)outputThrottleCorrection, -authority, authority);
+#endif
+}
+
+static bool isFixedWingAirspeedCruiseControllerActive(void)
+{
+#ifdef USE_PITOT
+    return airspeedCruiseControllerActive;
+#else
+    return false;
+#endif
+}
+
+static bool isFixedWingSpeedAutoThrottleOsdActive(void)
+{
+#ifdef USE_PITOT
+    if (!airspeedCruiseControllerActive || !speedAutoThrottleTargetValid || speedAutoThrottleStagedTargetCmS <= 0.0f) {
+        return false;
+    }
+
+    // The OSD item should disappear when the controlling NAV mode is exited even
+    // if the AutoThrottle AUX switch remains on.
+    if (getFixedWingSpeedAutoThrottleMode() == FW_SPEED_AUTO_THR_MODE_NONE) {
+        return false;
+    }
+
+    const bool cruiseActive = IS_RC_MODE_ACTIVE(BOXNAVCRUISE);
+    const bool wpActive = IS_RC_MODE_ACTIVE(BOXNAVWP) || FLIGHT_MODE(NAV_WP_MODE);
+    const bool rthOrFailsafeActive = FLIGHT_MODE(NAV_RTH_MODE) || FLIGHT_MODE(FAILSAFE_MODE);
+
+    if (!cruiseActive && !wpActive && !rthOrFailsafeActive) {
+        return false;
+    }
+
+    if (FLIGHT_MODE(NAV_POSHOLD_MODE) || FLIGHT_MODE(NAV_LAUNCH_MODE) || FLIGHT_MODE(NAV_FW_AUTOLAND)) {
+        return false;
+    }
+
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool navigationIsSpeedAutoThrottleActive(void)
+{
+#ifdef USE_PITOT
+    return isFixedWingSpeedAutoThrottleOsdActive();
+#else
+    return false;
+#endif
+}
+
+uint16_t navigationGetSpeedAutoThrottleTarget(void)
+{
+#ifdef USE_PITOT
+    // OSD shows the visible SPEED SET value.  During adjustment this is the
+    // staged target; the controller commits it to the active target after the
+    // center-stick dwell expires.
+    return speedAutoThrottleTargetValid ? (uint16_t)constrainf(speedAutoThrottleStagedTargetCmS, 0.0f, 65535.0f) : 0;
+#else
+    return 0;
+#endif
+}
+
+bool navigationSpeedAutoThrottleUsesGroundspeed(void)
+{
+#ifdef USE_PITOT
+    return navigationIsSpeedAutoThrottleActive() && speedAutoThrottleLastMode == FW_SPEED_AUTO_THR_MODE_GROUNDSPEED;
+#else
+    return false;
+#endif
+}
+
+int8_t navigationGetSpeedAutoThrottleAdjustDirection(void)
+{
+#ifdef USE_PITOT
+    return navigationIsSpeedAutoThrottleActive() ? airspeedAutoThrottleAdjustDirection : 0;
+#else
+    return 0;
+#endif
+}
+
 int16_t fixedWingPitchToThrottleCorrection(int16_t pitch, timeUs_t currentTimeUs)
 {
     static timeUs_t previousTimePitchToThrCorr = 0;
@@ -695,16 +1299,39 @@ void applyFixedWingPitchRollThrottleController(navigationFSMStateFlags_t navStat
             throttleCorrection = constrain(throttleCorrection, minThrottleCorrection, maxThrottleCorrection);
         }
 
+        throttleCorrection += applyFixedWingAirspeedCruiseController(navStateFlags, currentTimeUs);
+        throttleCorrection = constrain(throttleCorrection, minThrottleCorrection, maxThrottleCorrection);
+
+        // When speed AutoThrottle is actively controlling throttle, make the
+        // airspeed authority a hard final auto-throttle band around cruise throttle.
+        // This prevents pitch-to-throttle and the legacy min-speed controller from
+        // stacking beyond the requested authority.
+        if (isFixedWingAirspeedCruiseControllerActive()) {
+            const int16_t authority = constrain(navConfig()->fw.airspeed_cruise_authority, 0, 500);
+            throttleCorrection = constrain(throttleCorrection, MAX(minThrottleCorrection, -authority), MIN(maxThrottleCorrection, authority));
+        }
+
         uint16_t correctedThrottleValue = constrain(currentBatteryProfile->nav.fw.cruise_throttle + throttleCorrection, currentBatteryProfile->nav.fw.min_throttle, currentBatteryProfile->nav.fw.max_throttle);
 
-        // Manual throttle increase
-        if (navConfig()->fw.allow_manual_thr_increase && !FLIGHT_MODE(FAILSAFE_MODE) && !FLIGHT_MODE(NAV_FW_AUTOLAND)) {
-            if (rcCommand[THROTTLE] < PWM_RANGE_MIN + (PWM_RANGE_MAX - PWM_RANGE_MIN) * 0.95){
-                correctedThrottleValue += MAX(0, rcCommand[THROTTLE] - currentBatteryProfile->nav.fw.cruise_throttle);
+        if (isFixedWingAirspeedCruiseControllerActive()) {
+            // While NAV Speed AutoThrottle is active, the throttle stick is mostly a
+            // selected-airspeed adjuster.  Only the end zones are direct throttle overrides.
+            if (airspeedAutoThrottleIdleOverrideActive) {
+                correctedThrottleValue = currentBatteryProfile->nav.fw.min_throttle;
+                isAutoThrottleManuallyIncreased = false;
+            } else if (airspeedAutoThrottleWotOverrideActive) {
+                correctedThrottleValue = currentBatteryProfile->nav.fw.max_throttle;
+                isAutoThrottleManuallyIncreased = true;
             } else {
-                correctedThrottleValue = getMaxThrottle();
+                isAutoThrottleManuallyIncreased = false;
             }
-            isAutoThrottleManuallyIncreased = (rcCommand[THROTTLE] > currentBatteryProfile->nav.fw.cruise_throttle);
+        } else if (navConfig()->fw.allow_manual_thr_increase && !FLIGHT_MODE(FAILSAFE_MODE) && !FLIGHT_MODE(NAV_FW_AUTOLAND)) {
+            // Stock NAV throttle behavior: when speed AutoThrottle is not active, keep the
+            // existing upward manual throttle override.
+            const uint16_t autoThrottleValue = correctedThrottleValue;
+            const uint16_t pilotThrottleValue = constrain(rcCommand[THROTTLE], currentBatteryProfile->nav.fw.min_throttle, currentBatteryProfile->nav.fw.max_throttle);
+            correctedThrottleValue = MAX(correctedThrottleValue, pilotThrottleValue);
+            isAutoThrottleManuallyIncreased = (pilotThrottleValue > autoThrottleValue);
         } else {
             isAutoThrottleManuallyIncreased = false;
         }

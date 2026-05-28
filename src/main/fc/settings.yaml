@@ -2995,6 +2995,71 @@ groups:
         field: fw.cruise_speed
         min: 0
         max: 65535
+      - name: nav_fw_airspeed_cruise_assist
+        description: "Deprecated compatibility setting. NAV Airspeed AutoThrottle is enabled by AUX mode."
+        default_value: OFF
+        field: fw.airspeed_cruise_assist
+        type: bool
+      - name: nav_fw_airspeed_cruise_speed
+        description: "Initial selected airspeed for NAV Airspeed AutoThrottle [cm/s]."
+        default_value: 0
+        field: fw.airspeed_cruise_speed
+        min: 0
+        max: 65535
+      - name: nav_fw_airspeed_min_speed
+        description: "Minimum selected airspeed/airspeed guard for NAV Airspeed AutoThrottle [cm/s]. 0 disables the minimum guard."
+        default_value: 0
+        field: fw.airspeed_min_speed
+        min: 0
+        max: 65535
+      - name: nav_fw_airspeed_cruise_response
+        description: "Fixed-wing airspeed cruise assist response preset: 0 = smooth, 1 = normal, 2 = aggressive, 3 = custom raw gains."
+        default_value: 1
+        field: fw.airspeed_cruise_response
+        min: 0
+        max: 3
+      - name: nav_fw_airspeed_cruise_authority
+        description: "Maximum throttle correction authority for fixed-wing airspeed cruise assist [us]. Applied as +/- around normal NAV throttle before nav_fw_min_thr/nav_fw_max_thr clamp."
+        default_value: 150
+        field: fw.airspeed_cruise_authority
+        min: 0
+        max: 500
+      - name: nav_fw_airspeed_cruise_p_gain
+        description: "Custom NAV speed AutoThrottle proportional gain, scaled x1000. Used when nav_fw_airspeed_cruise_response = 3."
+        default_value: 800
+        field: fw.airspeed_cruise_p_gain
+        min: 0
+        max: 1000
+      - name: nav_fw_airspeed_cruise_i_gain
+        description: "Custom NAV speed AutoThrottle integrator gain, scaled x1000. Used when nav_fw_airspeed_cruise_response = 3."
+        default_value: 550
+        field: fw.airspeed_cruise_i_gain
+        min: 0
+        max: 1000
+      - name: nav_fw_airspeed_cruise_d_gain
+        description: "Custom NAV speed AutoThrottle speed-rate damping gain, scaled x1000. Used when nav_fw_airspeed_cruise_response = 3."
+        default_value: 50
+        field: fw.airspeed_cruise_d_gain
+        min: 0
+        max: 1000
+      - name: nav_fw_airspeed_cruise_ff_gain
+        description: "Custom NAV speed AutoThrottle feed-forward / closure-rate gain, scaled x1000. Used when nav_fw_airspeed_cruise_response = 3."
+        default_value: 350
+        field: fw.airspeed_cruise_ff_gain
+        min: 0
+        max: 1000
+      - name: nav_fw_airspeed_cruise_slew_rate
+        description: "Custom NAV speed AutoThrottle throttle slew rate limit [us/s]. Used when nav_fw_airspeed_cruise_response = 3."
+        default_value: 900
+        field: fw.airspeed_cruise_slew_rate
+        min: 10
+        max: 2000
+      - name: nav_fw_airspeed_cruise_decay_rate
+        description: "Custom NAV speed AutoThrottle stale correction bleed rate [%/s]. Used when nav_fw_airspeed_cruise_response = 3."
+        default_value: 50
+        field: fw.airspeed_cruise_decay_rate
+        min: 0
+        max: 2000
       - name: nav_fw_control_smoothness
         description: "How smoothly the autopilot controls the airplane to correct the navigation error"
         default_value: 0
