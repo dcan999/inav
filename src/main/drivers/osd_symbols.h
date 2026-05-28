@@ -178,7 +178,7 @@
 #define SYM_ALERT                   0xDD  // 221 General alert symbol
 #define SYM_MIN_GROUND_SPEED        0xDE  // 222 Minimum Ground Speed
 #define SYM_SET_SPD                 0xE1  // 225 SET/SPD label for NAV Speed AutoThrottle target
-#define SYM_GND_SPD                 0xE3  // 227 Ground speed source label
+#define SYM_GND_SPD                 0xE2  // 226 GND/SPD label for NAV Speed AutoThrottle target source
 #define SYM_TERRAIN_FOLLOWING       0xFB  // 251 Terrain following (also Alt adjust)
 #define SYM_CROSS_TRACK_ERROR       0xFC  // 252 Cross track error
 #define SYM_ADSB                    0xFD  // 253 ADSB
