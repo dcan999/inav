@@ -3060,6 +3060,18 @@ groups:
         field: fw.airspeed_cruise_decay_rate
         min: 0
         max: 2000
+      - name: nav_fw_speed_set_adjust_low
+        description: "Optional NAV Speed Set Adjust target at the low RC endpoint [cm/s]. Used only while the NAV Speed Set Adjust mode is active."
+        default_value: 0
+        field: fw.speed_set_adjust_low
+        min: 0
+        max: 65535
+      - name: nav_fw_speed_set_adjust_high
+        description: "Optional NAV Speed Set Adjust target at the high RC endpoint [cm/s]. Used only while the NAV Speed Set Adjust mode is active. Values may be lower or higher than the low endpoint to support reversed controls."
+        default_value: 0
+        field: fw.speed_set_adjust_high
+        min: 0
+        max: 65535
       - name: nav_fw_control_smoothness
         description: "How smoothly the autopilot controls the airplane to correct the navigation error"
         default_value: 0

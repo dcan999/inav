@@ -484,6 +484,8 @@ typedef struct navConfig_s {
         uint16_t airspeed_cruise_ff_gain;            // Custom airspeed cruise feed-forward/closure gain, scaled x1000
         uint16_t airspeed_cruise_slew_rate;          // Custom airspeed cruise throttle slew limit [us/s]
         uint16_t airspeed_cruise_decay_rate;         // Custom stale correction bleed rate [%/s]
+        uint16_t speed_set_adjust_low;               // Optional NAV Speed Set Adjust target at low RC endpoint [cm/s]
+        uint16_t speed_set_adjust_high;              // Optional NAV Speed Set Adjust target at high RC endpoint [cm/s]
         uint8_t  control_smoothness;         // The amount of smoothing to apply to controls for navigation
         uint16_t pitch_to_throttle_smooth;   // How smoothly the autopilot makes pitch to throttle correction inside a deadband defined by pitch_to_throttle_thresh.
         uint8_t  pitch_to_throttle_thresh;   // Threshold from average pitch where momentary pitch_to_throttle correction kicks in. [decidegrees]
@@ -790,6 +792,7 @@ bool isFixedWingAutoThrottleManuallyIncreased(void);
 bool navigationIsSpeedAutoThrottleActive(void);
 uint16_t navigationGetSpeedAutoThrottleTarget(void);
 bool navigationSpeedAutoThrottleUsesGroundspeed(void);
+const char *navigationGetSpeedAutoThrottleModeConflictMessage(void);
 int8_t navigationGetSpeedAutoThrottleAdjustDirection(void);
 bool navigationIsFlyingAutonomousMode(void);
 bool navigationIsExecutingAnEmergencyLanding(void);

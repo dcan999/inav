@@ -6313,6 +6313,8 @@ textAttributes_t osdGetSystemMessage(char *buff, size_t buff_size, bool isCenter
                         }
                     } else if (FLIGHT_MODE(SOARING_MODE)) {
                         messages[messageCount++] = OSD_MESSAGE_STR(OSD_MSG_NAV_SOARING);
+                    } else if (navigationGetSpeedAutoThrottleModeConflictMessage()) {
+                        messages[messageCount++] = navigationGetSpeedAutoThrottleModeConflictMessage();
                     } else if (isFwAutoModeActive(BOXAUTOTUNE)) {
                         messages[messageCount++] = OSD_MESSAGE_STR(OSD_MSG_AUTOTUNE);
                         if (FLIGHT_MODE(MANUAL_MODE)) {

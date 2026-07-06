@@ -86,6 +86,8 @@
 #define NAV_FW_AIRSPEED_AUTO_THR_ADJ_RATE_CM_S          28.0f   // SPEED SET changes ~1 km/h per second
 #define NAV_FW_AIRSPEED_AUTO_THR_TARGET_SLEW_CM_S       56.0f   // active PID target slews ~2 km/h per second after commit
 #define NAV_FW_AIRSPEED_AUTO_THR_CENTER_DWELL_S         2.0f    // begin slewing active target after centered
+#define NAV_FW_AIRSPEED_AUTO_THR_EXT_STABLE_THRESH_CM_S 28.0f   // external SPEED SET must settle within ~1 km/h before commit
+#define NAV_FW_AIRSPEED_AUTO_THR_TARGET_CLOSE_CM_S       139.0f  // SPEED SET blinks while active target is more than ~5 km/h away
 #define NAV_FW_AIRSPEED_AUTO_THR_MIN_MARGIN_CM_S        300.0f  // idle override blocked within ~11 km/h of min airspeed
 #define NAV_FW_AIRSPEED_AUTO_THR_MAX_TARGET_CM_S        6944.0f // ~250 km/h
 
@@ -679,27 +681,138 @@ static float speedAutoThrottleTargetCmS = 0.0f;       // active target flown by 
 static float speedAutoThrottleStagedTargetCmS = 0.0f; // visible SPEED SET adjusted by throttle stick
 static bool speedAutoThrottleCommitPending = false;
 static float speedAutoThrottleCenterDwellS = 0.0f;
+static bool speedAutoThrottleExternalSetWasActive = false;
+static float speedAutoThrottleExternalSetStableCmS = 0.0f;
 static bool airspeedCruiseControllerActive = false;
 static bool airspeedAutoThrottleIdleOverrideActive = false;
 static bool airspeedAutoThrottleWotOverrideActive = false;
 static int8_t airspeedAutoThrottleAdjustDirection = 0; // -1=down, 0=hold/override, +1=up
 static int8_t airspeedAutoThrottlePreviousAdjustDirection = 0;
 
+// Latched source-mode arbiter for the two NAV Speed AutoThrottle AUX modes.
+// Once AIR or GND is active, the other switch cannot steal control until the
+// currently active switch is turned off.
+static fixedWingSpeedAutoThrottleMode_e speedAutoThrottleSelectedMode = FW_SPEED_AUTO_THR_MODE_NONE;
+static fixedWingSpeedAutoThrottleMode_e speedAutoThrottleBlockedRequestMode = FW_SPEED_AUTO_THR_MODE_NONE;
+
 static fixedWingSpeedAutoThrottleMode_e getFixedWingSpeedAutoThrottleMode(void)
 {
-    const bool speedAutoThrottleActive = IS_RC_MODE_ACTIVE(BOXAIRSPEEDHOLD);
+    const bool airspeedAutoThrottleActive = IS_RC_MODE_ACTIVE(BOXAIRSPEEDHOLD);
+    const bool groundspeedAutoThrottleActive = IS_RC_MODE_ACTIVE(BOXGROUNDSPEEDAUTOTHR);
 
-    if (!speedAutoThrottleActive) {
+    speedAutoThrottleBlockedRequestMode = FW_SPEED_AUTO_THR_MODE_NONE;
+
+    switch (speedAutoThrottleSelectedMode) {
+    case FW_SPEED_AUTO_THR_MODE_AIRSPEED:
+        if (airspeedAutoThrottleActive) {
+            if (groundspeedAutoThrottleActive) {
+                speedAutoThrottleBlockedRequestMode = FW_SPEED_AUTO_THR_MODE_GROUNDSPEED;
+            }
+            return FW_SPEED_AUTO_THR_MODE_AIRSPEED;
+        }
+
+        if (groundspeedAutoThrottleActive) {
+            speedAutoThrottleSelectedMode = FW_SPEED_AUTO_THR_MODE_GROUNDSPEED;
+            return FW_SPEED_AUTO_THR_MODE_GROUNDSPEED;
+        }
+
+        speedAutoThrottleSelectedMode = FW_SPEED_AUTO_THR_MODE_NONE;
+        return FW_SPEED_AUTO_THR_MODE_NONE;
+
+    case FW_SPEED_AUTO_THR_MODE_GROUNDSPEED:
+        if (groundspeedAutoThrottleActive) {
+            if (airspeedAutoThrottleActive) {
+                speedAutoThrottleBlockedRequestMode = FW_SPEED_AUTO_THR_MODE_AIRSPEED;
+            }
+            return FW_SPEED_AUTO_THR_MODE_GROUNDSPEED;
+        }
+
+        if (airspeedAutoThrottleActive) {
+            speedAutoThrottleSelectedMode = FW_SPEED_AUTO_THR_MODE_AIRSPEED;
+            return FW_SPEED_AUTO_THR_MODE_AIRSPEED;
+        }
+
+        speedAutoThrottleSelectedMode = FW_SPEED_AUTO_THR_MODE_NONE;
+        return FW_SPEED_AUTO_THR_MODE_NONE;
+
+    case FW_SPEED_AUTO_THR_MODE_NONE:
+    default:
+        if (airspeedAutoThrottleActive) {
+            speedAutoThrottleSelectedMode = FW_SPEED_AUTO_THR_MODE_AIRSPEED;
+
+            if (groundspeedAutoThrottleActive) {
+                speedAutoThrottleBlockedRequestMode = FW_SPEED_AUTO_THR_MODE_GROUNDSPEED;
+            }
+
+            return FW_SPEED_AUTO_THR_MODE_AIRSPEED;
+        }
+
+        if (groundspeedAutoThrottleActive) {
+            speedAutoThrottleSelectedMode = FW_SPEED_AUTO_THR_MODE_GROUNDSPEED;
+            return FW_SPEED_AUTO_THR_MODE_GROUNDSPEED;
+        }
+
         return FW_SPEED_AUTO_THR_MODE_NONE;
     }
+}
 
-    // The main mode enables NAV Speed AutoThrottle.  The GROUNDSPEED mode is only
-    // a source selector: OFF = airspeed, ON = horizontal groundspeed.
-    if (IS_RC_MODE_ACTIVE(BOXGROUNDSPEEDAUTOTHR)) {
-        return FW_SPEED_AUTO_THR_MODE_GROUNDSPEED;
+static bool getFixedWingSpeedSetAdjustChannelValue(uint16_t *channelValue)
+{
+    if (!IS_RC_MODE_ACTIVE(BOXNAVSPEEDSETADJUST)) {
+        return false;
     }
 
-    return FW_SPEED_AUTO_THR_MODE_AIRSPEED;
+    for (int index = 0; index < MAX_MODE_ACTIVATION_CONDITION_COUNT; index++) {
+        const modeActivationCondition_t *condition = modeActivationConditions(index);
+
+        if (condition->modeId != BOXNAVSPEEDSETADJUST || !IS_RANGE_USABLE(&condition->range)) {
+            continue;
+        }
+
+        if (!isRangeActive(condition->auxChannelIndex, &condition->range)) {
+            continue;
+        }
+
+        *channelValue = rxGetChannelValue(condition->auxChannelIndex + NON_AUX_CHANNEL_COUNT);
+        return true;
+    }
+
+    return false;
+}
+
+static bool isFixedWingSpeedSetAdjustRangeInvalid(void)
+{
+    uint16_t channelValue;
+    if (!getFixedWingSpeedSetAdjustChannelValue(&channelValue)) {
+        return false;
+    }
+
+    const uint16_t targetAtLow = navConfig()->fw.speed_set_adjust_low;
+    const uint16_t targetAtHigh = navConfig()->fw.speed_set_adjust_high;
+    const uint16_t minTargetCmS = navConfig()->fw.airspeed_min_speed;
+
+    return targetAtLow == 0
+        || targetAtHigh == 0
+        || (minTargetCmS > 0 && (targetAtLow < minTargetCmS || targetAtHigh < minTargetCmS));
+}
+
+static bool getFixedWingSpeedSetAdjustTargetCmS(float *targetCmS)
+{
+    uint16_t channelValue;
+    if (!getFixedWingSpeedSetAdjustChannelValue(&channelValue)) {
+        return false;
+    }
+
+    if (isFixedWingSpeedSetAdjustRangeInvalid()) {
+        return false;
+    }
+
+    const uint16_t targetAtLow = navConfig()->fw.speed_set_adjust_low;
+    const uint16_t targetAtHigh = navConfig()->fw.speed_set_adjust_high;
+
+    const float normalized = ((float)constrain(channelValue, 1000, 2000) - 1000.0f) / 1000.0f;
+    *targetCmS = (float)targetAtLow + ((float)targetAtHigh - (float)targetAtLow) * normalized;
+    return true;
 }
 
 static void resetFixedWingAirspeedHoldTarget(void)
@@ -711,6 +824,8 @@ static void resetFixedWingAirspeedHoldTarget(void)
     speedAutoThrottleStagedTargetCmS = 0.0f;
     speedAutoThrottleCommitPending = false;
     speedAutoThrottleCenterDwellS = 0.0f;
+    speedAutoThrottleExternalSetWasActive = false;
+    speedAutoThrottleExternalSetStableCmS = 0.0f;
     airspeedAutoThrottleIdleOverrideActive = false;
     airspeedAutoThrottleWotOverrideActive = false;
     airspeedAutoThrottleAdjustDirection = 0;
@@ -721,9 +836,16 @@ static float getFixedWingSpeedAutoThrottleTargetCmS(fixedWingSpeedAutoThrottleMo
 {
     (void)actualSpeedCmS;
 
+    float externalSpeedSetTargetCmS = 0.0f;
+    const bool externalSpeedSetActive = manualAdjustmentAllowed && getFixedWingSpeedSetAdjustTargetCmS(&externalSpeedSetTargetCmS);
+
+    // The configured target is the initial/fallback target for the controller.
+    // External Speed Set is a speed-bug input, not an immediate active target.
+    // It updates the visible SPEED SET below, then commits only after it has
+    // been stable for the dwell time.
     const float configuredTargetCmS = navConfig()->fw.airspeed_cruise_speed > 0
         ? (float)navConfig()->fw.airspeed_cruise_speed
-        : speedAutoThrottleTargetCmS;
+        : (speedAutoThrottleTargetCmS > 0.0f ? speedAutoThrottleTargetCmS : externalSpeedSetTargetCmS);
 
     *targetStartedNow = false;
 
@@ -800,7 +922,48 @@ static float getFixedWingSpeedAutoThrottleTargetCmS(fixedWingSpeedAutoThrottleMo
         speedAutoThrottleStagedTargetCmS = speedAutoThrottleTargetCmS > 0.0f ? speedAutoThrottleTargetCmS : configuredTargetCmS;
     }
 
-    if (!airspeedAutoThrottleIdleOverrideActive && !airspeedAutoThrottleWotOverrideActive && dt > 0.0f) {
+    if (externalSpeedSetActive) {
+        // Optional Modes-tab pot/slider control owns the visible SPEED SET.
+        // Throttle-stick up/down speed adjustment is disabled while this mode is
+        // active, but the end-stick idle/WOT override zones still work.
+        //
+        // Treat the pot/slider like a speed-bug selector, not a direct live
+        // command. The visible SPEED SET follows the channel immediately, but
+        // the active PID-FF target is not allowed to slew toward that value until
+        // the selected value has remained stable for the dwell time. This
+        // prevents a quick sweep across a wide range from making the throttle
+        // chase every intermediate value.
+        if (!speedAutoThrottleExternalSetWasActive) {
+            speedAutoThrottleExternalSetWasActive = true;
+            speedAutoThrottleExternalSetStableCmS = externalSpeedSetTargetCmS;
+            speedAutoThrottleStagedTargetCmS = externalSpeedSetTargetCmS;
+            speedAutoThrottleCommitPending = fabsf(speedAutoThrottleStagedTargetCmS - speedAutoThrottleTargetCmS) > NAV_FW_AIRSPEED_AUTO_THR_EXT_STABLE_THRESH_CM_S;
+            speedAutoThrottleCenterDwellS = 0.0f;
+        } else if (fabsf(externalSpeedSetTargetCmS - speedAutoThrottleExternalSetStableCmS) > NAV_FW_AIRSPEED_AUTO_THR_EXT_STABLE_THRESH_CM_S) {
+            speedAutoThrottleExternalSetStableCmS = externalSpeedSetTargetCmS;
+            speedAutoThrottleStagedTargetCmS = externalSpeedSetTargetCmS;
+            speedAutoThrottleCommitPending = true;
+            speedAutoThrottleCenterDwellS = 0.0f;
+        } else {
+            speedAutoThrottleStagedTargetCmS = externalSpeedSetTargetCmS;
+
+            if (speedAutoThrottleCommitPending && dt > 0.0f) {
+                speedAutoThrottleCenterDwellS += dt;
+
+                if (speedAutoThrottleCenterDwellS >= NAV_FW_AIRSPEED_AUTO_THR_CENTER_DWELL_S) {
+                    // Selection is stable. Allow the active target to begin
+                    // slewing toward the visible SPEED SET below.
+                    speedAutoThrottleCommitPending = false;
+                    speedAutoThrottleCenterDwellS = 0.0f;
+                }
+            } else {
+                speedAutoThrottleCenterDwellS = 0.0f;
+            }
+        }
+    } else if (!airspeedAutoThrottleIdleOverrideActive && !airspeedAutoThrottleWotOverrideActive && dt > 0.0f) {
+        speedAutoThrottleExternalSetWasActive = false;
+        speedAutoThrottleExternalSetStableCmS = 0.0f;
+
         if (throttleStick >= NAV_FW_AIRSPEED_AUTO_THR_INCREASE_MIN_US && throttleStick < NAV_FW_AIRSPEED_AUTO_THR_WOT_OVERRIDE_US) {
             // Adjust the visible SPEED SET only.  The active PID-FF target is
             // committed after the stick returns to the center deadband and dwells.
@@ -835,6 +998,8 @@ static float getFixedWingSpeedAutoThrottleTargetCmS(fixedWingSpeedAutoThrottleMo
     } else {
         // Explicit idle/WOT override.  Hold the selected target values while the
         // pilot is overriding throttle directly.
+        speedAutoThrottleExternalSetWasActive = false;
+        speedAutoThrottleExternalSetStableCmS = 0.0f;
         speedAutoThrottleCenterDwellS = 0.0f;
     }
 
@@ -885,9 +1050,11 @@ static bool isFixedWingSpeedAutoThrottleAllowed(navigationFSMStateFlags_t navSta
         return false;
     }
 
-    // Do not fight launch, landing/autoland, or loiter/poshold in this first
-    // native implementation.  RTH and failsafe are intentionally allowed below.
+    // Do not fight launch, landing/autoland, loiter/poshold, or failsafe.
+    // Pilot-commanded RTH may use NAT, but FS-RTH must use stock failsafe/RTH
+    // throttle behavior.
     if ((navStateFlags & NAV_CTL_LAND)
+        || FLIGHT_MODE(FAILSAFE_MODE)
         || FLIGHT_MODE(NAV_POSHOLD_MODE)
         || FLIGHT_MODE(NAV_LAUNCH_MODE)
         || FLIGHT_MODE(NAV_FW_AUTOLAND)) {
@@ -896,9 +1063,9 @@ static bool isFixedWingSpeedAutoThrottleAllowed(navigationFSMStateFlags_t navSta
 
     const bool cruiseActive = IS_RC_MODE_ACTIVE(BOXNAVCRUISE);
     const bool wpActive = IS_RC_MODE_ACTIVE(BOXNAVWP) || FLIGHT_MODE(NAV_WP_MODE);
-    const bool rthOrFailsafeActive = FLIGHT_MODE(NAV_RTH_MODE) || FLIGHT_MODE(FAILSAFE_MODE);
+    const bool rthActive = FLIGHT_MODE(NAV_RTH_MODE);
 
-    if (!cruiseActive && !wpActive && !rthOrFailsafeActive) {
+    if (!cruiseActive && !wpActive && !rthActive) {
         return false;
     }
 
@@ -1179,11 +1346,15 @@ static bool isFixedWingSpeedAutoThrottleOsdActive(void)
         return false;
     }
 
+    if (FLIGHT_MODE(FAILSAFE_MODE)) {
+        return false;
+    }
+
     const bool cruiseActive = IS_RC_MODE_ACTIVE(BOXNAVCRUISE);
     const bool wpActive = IS_RC_MODE_ACTIVE(BOXNAVWP) || FLIGHT_MODE(NAV_WP_MODE);
-    const bool rthOrFailsafeActive = FLIGHT_MODE(NAV_RTH_MODE) || FLIGHT_MODE(FAILSAFE_MODE);
+    const bool rthActive = FLIGHT_MODE(NAV_RTH_MODE);
 
-    if (!cruiseActive && !wpActive && !rthOrFailsafeActive) {
+    if (!cruiseActive && !wpActive && !rthActive) {
         return false;
     }
 
@@ -1227,10 +1398,50 @@ bool navigationSpeedAutoThrottleUsesGroundspeed(void)
 #endif
 }
 
+const char *navigationGetSpeedAutoThrottleModeConflictMessage(void)
+{
+#ifdef USE_PITOT
+    // Update the latch from current AUX state so the system message still works
+    // even when the NAV throttle controller is not currently being called.
+    getFixedWingSpeedAutoThrottleMode();
+
+    if (isFixedWingSpeedSetAdjustRangeInvalid()) {
+        // Keep within OSD_MESSAGE_LENGTH.
+        return "EXT SPD RNG BAD USE THR STK";
+    }
+
+    switch (speedAutoThrottleBlockedRequestMode) {
+    case FW_SPEED_AUTO_THR_MODE_AIRSPEED:
+        return "DISABLE GND TO ENABLE AIR";
+
+    case FW_SPEED_AUTO_THR_MODE_GROUNDSPEED:
+        return "DISABLE AIR TO ENABLE GND";
+
+    case FW_SPEED_AUTO_THR_MODE_NONE:
+    default:
+        return NULL;
+    }
+#else
+    return NULL;
+#endif
+}
+
 int8_t navigationGetSpeedAutoThrottleAdjustDirection(void)
 {
 #ifdef USE_PITOT
-    return navigationIsSpeedAutoThrottleActive() ? airspeedAutoThrottleAdjustDirection : 0;
+    if (!navigationIsSpeedAutoThrottleActive()) {
+        return 0;
+    }
+
+    // Blink only after the selected SPEED SET has been accepted and the
+    // active controller target is slewing toward it.  Do not blink while the
+    // pilot is still moving the throttle-stick adjuster or external pot.
+    if (speedAutoThrottleCommitPending) {
+        return 0;
+    }
+
+    const float targetDeltaCmS = fabsf(speedAutoThrottleStagedTargetCmS - speedAutoThrottleTargetCmS);
+    return targetDeltaCmS > NAV_FW_AIRSPEED_AUTO_THR_TARGET_CLOSE_CM_S ? 1 : 0;
 #else
     return 0;
 #endif
